@@ -15,6 +15,8 @@ The objective of this project is to simulate a **MIMO-OFDM system** over a **mul
 
 ## How to use this repo
 
+[Tài liệu bàn giao OFDM](OFDM_HANDOFF.md)
+
 ### 1. Clone repo:
 
 ```bash
