@@ -49,7 +49,7 @@ def main():
 
     rx_symbols = np.concatenate(rx_qam_blocks)
 
-    # Tính SER bằng cách chọn điểm 16-QAM gần nhất.
+    # Tính SER.
     constellation = qam16.constellation
     symbol_errors = 0
     for i in range(len(source_symbols)):
@@ -59,7 +59,7 @@ def main():
             symbol_errors += 1
 
     ser = symbol_errors / len(source_symbols)
-    print(f"SER theo chòm sao = {ser:.6g} ({symbol_errors}/{len(source_symbols)} ký hiệu sai)")
+    print(f"SER = {ser:.6g} ({symbol_errors}/{len(source_symbols)} ký hiệu sai)")
 
 if __name__ == "__main__":
     main()

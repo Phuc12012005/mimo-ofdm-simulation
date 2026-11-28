@@ -13,9 +13,9 @@ The objective of this project is to simulate a **MIMO-OFDM system** over a **mul
 | Guard interval length in samples | G | T_G / T_s | 72 |
 | Total OFDM symbol duration | T_s | T_u + T_G | 35.67 µs |
 
-## How to use this repo
+[Giải thích phần của Phúc](OFDM_PHUC.md)
 
-[Tài liệu bàn giao OFDM](OFDM_HANDOFF.md)
+## How to use this repo
 
 ### 1. Clone repo:
 
