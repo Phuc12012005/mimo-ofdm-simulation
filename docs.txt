@@ -1,0 +1,237 @@
+MIMO-OFDM PYTHON SIMULATION
+===========================
+
+PURPOSE AND FILES
+This implements the radio communication project described in the parent
+README.txt and REPORT/MIMO_OFDM_Channel_and_Signal_Model.html.
+It transmits independent spatial streams through sample-varying multipath,
+adds AWGN, estimates channel coefficients, and compares ZF with MMSE.
+
+simulate.py          Main simulation, signal processing, CLI, output plots.
+profiles.py          Normalized delays/powers for TDL-A/B/C/D/E and flat fading.
+test_simulation.py   Numerical and physical consistency checks.
+requirements.txt    Required Python packages.
+results/            Default generated CSV, configuration JSON, and PNG plots.
+
+INSTALL AND RUN (from D:\School_Work\Radio_comm)
+Python 3.10 or later is required. NumPy and Matplotlib are the only dependencies.
+
+  python -m venv code/.venv
+  code/.venv/Scripts/python.exe -m pip install -r code/requirements.txt
+  code/.venv/Scripts/python.exe code/simulate.py
+
+The local environment supplied during development can run the last command
+directly. On Linux/macOS replace .venv/Scripts/python.exe with .venv/bin/python.
+If running from the code directory, use python simulate.py with the environment
+activated. The default result directory always resolves relative to simulate.py.
+
+Quick example:
+  code/.venv/Scripts/python.exe code/simulate.py --frames 5 --snr-db 0 15 30
+
+Pilot channel estimation:
+  code/.venv/Scripts/python.exe code/simulate.py --csi pilot --output code/results_pilot
+
+16-QAM and 4x4 antennas:
+  code/.venv/Scripts/python.exe code/simulate.py --nt 4 --nr 4 --qam 16 --output code/results_4x4
+
+Compare channel profiles and speeds (can take substantially longer):
+  code/.venv/Scripts/python.exe code/simulate.py --profiles A B C D E --speeds 0 120 500 --frames 100 --output code/results_profiles
+
+Longer Monte Carlo experiment:
+  code/.venv/Scripts/python.exe code/simulate.py --frames 500 --data-symbols 12 --sinusoids 64 --output code/results_long
+
+All options:
+  code/.venv/Scripts/python.exe code/simulate.py --help
+
+DEFAULT PARAMETERS
+nt=2, nr=2             Independent transmit streams and receive antennas; nr>=nt.
+nfft=128, cp=32        FFT size and cyclic-prefix samples.
+guard=8               Null bins at each spectrum edge; DC is also null.
+qam=4                 QPSK; supported orders: 4, 16, 64, 256 (Gray mapping).
+spacing-hz=30000       Subcarrier spacing; Fs=nfft*spacing-hz=3.84 MHz.
+carrier-hz=3.5e9       Carrier frequency used to calculate Doppler.
+delay-spread-ns=100    Delay-scaling parameter in the standard's normalized PDP.
+data-symbols=8        Data OFDM symbols per independently generated frame.
+sinusoids=32          Number of diffuse fading oscillators per physical path.
+frames=30             Independent frames per SNR/profile/speed point.
+seed=2026             Reproducible random seed.
+csi=perfect           perfect or pilot.
+profiles=A            Any list of A B C D E flat.
+speeds=0 120           Speed in km/h; fd=(speed/3.6)*carrier_hz/299792458.
+snr-db=0 5 ... 30      Per-stream active-subcarrier Es/N0 in dB.
+output=code/results   CSV/JSON/PNG destination. Existing matching files overwrite.
+
+Each frame has a new fading realization, continuously varying across the frame.
+ZF and MMSE share exactly the same received frame. Data, fading parameters, and
+normalized noise also repeat across SNR points, reducing comparison variability.
+Use different seeds for independent experiment repetitions. More independent
+frames are usually more valuable than lengthening one frame in slow fading.
+
+WHAT EACH FUNCTION DOES -- simulate.py
+
+Config (dataclass)
+  Stores physical, modulation, waveform, Monte Carlo and receiver parameters.
+  Config() creates the default settings. It has no custom methods.
+
+validate_config(c)
+  Checks positive sizes, valid QAM, finite physical values, allowed CSI modes,
+  valid guard/CP, and enough receive antennas for ZF stream separation.
+
+active_subcarriers(c)
+  Returns occupied subcarrier indices in NumPy FFT ordering. The allocation
+  excludes the known DC bin and guard bands; receiver uses the same indices.
+
+qam_constellation(order)
+  Builds square QAM complex points and matching Gray bit labels. The average
+  constellation energy is one. Returns (points, labels), with labels MSB first.
+
+qam_modulate(bits, order)
+  Looks up each bit label in the Gray constellation. The final input dimension
+  must be log2(order); output removes that dimension.
+
+qam_demodulate(symbols, order)
+  Finds the nearest unit-energy QAM point and returns its bit label. The caller
+  removes the transmit-energy scaling before passing equalized symbols.
+
+ofdm_modulate(grid, cp)
+  Applies a unitary IFFT on each antenna and symbol, prepends the last cp useful
+  samples, then serializes blocks. Input: (OFDM symbols, nfft, nt).
+  Output: (time samples, nt). Supports cp=0.
+
+ofdm_demodulate(samples, nfft, cp)
+  Reshapes received samples into blocks, removes the cyclic prefix and applies
+  a unitary FFT. Output: (OFDM symbols, nfft, nr).
+
+delay_filters(profile, c)
+  Scales all standard normalized delays by delay_spread_ns and converts dB
+  powers to linear weights summing to one. Builds a nine-tap Hann-windowed sinc
+  FIR for each fractional delay, shifted four samples for causality. Each FIR
+  has unit energy. Returns (physical delays in seconds, powers, FIR matrix).
+
+jakes_fading(count, nr, nt, fd, fs, waves, rng, los=False)
+  Generates a sample-varying complex coefficient for every antenna link.
+  Diffuse paths sum Gaussian-weighted oscillators at fd*cos(arrival_angle).
+  Coefficients have ensemble power one and approximate Jakes correlation.
+  At fd=0 each coefficient stays constant over the entire frame.
+  los=True generates a unit-amplitude specular wave at 0.7*fd with rank-one
+  random antenna phase response. Output: (count, nr, nt).
+
+apply_channel(tx, profile, speed_kmh, c, rng)
+  Applies every fractional-delay FIR to the serialized transmit waveform,
+  multiplies by the corresponding fading coefficient at every output sample,
+  sums paths and spatial streams, and returns the noise-free receive waveform.
+  Also returns the exact diagonal part of the selected sampled channel's FFT
+  operator: average each path gain over the useful symbol, then multiply by
+  its FIR frequency response. Shape: (OFDM symbols, nfft, nr, nt).
+  Checks CP against the full FIR memory, including the four-sample common delay
+  and interpolation-filter support. Raise --cp if this check fails.
+
+add_awgn(signal, variance, rng)
+  Adds independent complex Gaussian receiver noise. Each real component has
+  variance/2, so the total complex noise variance is variance.
+
+estimate_channel(pilot_rx, nt, energy)
+  Estimates each channel column with least squares from time-division pilots.
+  Exactly one antenna transmits known sqrt(energy) symbols on all active tones
+  in each of nt preamble OFDM symbols. Returns (active tones, nr, nt).
+
+equalize(received, channel, noise_variance, energy, method)
+  ZF: uses the SVD pseudoinverse on each subcarrier's nr-by-nt channel matrix.
+  MMSE: solves (H^H H + noise_variance/energy I) W = H^H.
+  Returns both raw Wx estimates and estimates divided by diag(WH). The raw
+  estimates measure MSE; the gain-corrected estimates are used for QAM slicing.
+  This corrects MMSE amplitude shrinkage without removing residual interference.
+
+simulate_point(c, profile, speed, snr_db)
+  Runs frames at one operating point. Generates bits, maps QAM, builds data and
+  optional pilot grids, sends OFDM through the channel/noise, chooses CSI,
+  applies both equalizers and counts errors. Returns two metric dictionaries.
+  Noise, channel, and data use separate reproducible random generators.
+
+save_results(rows, c, output, settings)
+  Creates the output directory and saves results.csv, config.json,
+  ber_vs_snr.png, ser_vs_snr.png, and mse_vs_snr.png. Uses a noninteractive
+  plotting backend, so it works without an open graphical desktop.
+
+parse_args()
+  Reads CLI options, including antenna/OFDM parameters and lists of operating
+  points. The --help option prints all available switches.
+
+main()
+  Constructs Config, runs the profile/speed/SNR loops, prints progress, and
+  writes the combined result files. Runs only when simulate.py is executed.
+
+profiles.py contains data only and has no functions.
+
+WHAT EACH TEST FUNCTION DOES -- test_simulation.py
+SimulationTests.test_gray_qam()
+  Verifies mapping/demapping, unit constellation energy and one-bit adjacency.
+SimulationTests.test_ofdm_round_trip()
+  Verifies the OFDM inverse for odd/even FFT sizes and zero/nonzero CP.
+SimulationTests.test_noiseless_channel_and_pilots()
+  Checks H[k]X[k] against actual waveform convolution for every profile and
+  1/2/4 transmit antennas, then checks LS pilots and both equalizers.
+SimulationTests.test_fading_power_and_correlation()
+  Checks ensemble fading power and temporal correlation against a numerical
+  Jakes angular integral over many independent antenna links.
+SimulationTests.test_doppler_creates_ici()
+  Checks that a single transmitted tone leaks into other bins at high Doppler.
+SimulationTests.test_snr_and_reproducibility()
+  Checks repeatable results, improved high-SNR BER, and high-SNR pilot recovery.
+SimulationTests.test_cp_and_profile_power()
+  Checks normalized path powers/FIRs and rejection of an insufficient CP.
+
+Run checks from the project root:
+  code/.venv/Scripts/python.exe -m unittest discover -s code -v
+
+INTERPRETING RESULTS AND MODEL LIMITATIONS
+BER = total wrong data bits / total transmitted data bits.
+SER = total wrong data symbols / total transmitted data symbols.
+MSE = mean squared complex error of RAW equalizer estimates in transmit units.
+CSV includes actual counts and denominators; pilots and nulls are excluded.
+JSON records all configuration and sweep values plus the NumPy version.
+Zero measured BER/SER means no observed errors in the finite run. Plot markers
+use 0.5/trial_count for log visibility; the CSV retains exact zeros. Fading makes
+errors within a frame correlated, so no independent-bit confidence interval is
+claimed. Short default runs are demonstrations, not publication-grade curves.
+
+Signal scaling: unit-energy QAM is multiplied by sqrt(Es), where Es=1/nt.
+Total average data energy per active tone across antennas is therefore one.
+Noise variance=Es*10^(-snr_db/10). Unitary FFT/IFFT preserve complex noise
+variance. SNR is per-stream Es/N0, not automatically received SNR or Eb/N0.
+The plotted SNR does not charge CP, null, or pilot overhead. Pilot symbols use
+the same per-stream tone amplitude, with only one antenna active at a time.
+
+perfect CSI knows only the exact same-subcarrier diagonal channel. The receiver
+still uses a one-tap per-subcarrier equalizer; it does not cancel off-diagonal
+ICI. Doppler is applied inside each OFDM symbol, so ICI is present even with
+perfect CSI. MMSE regularization models AWGN only and does not explicitly
+include ICI or channel-estimation-error covariance.
+
+pilot CSI uses an nt-symbol preamble and holds its LS estimate for all data in
+that frame. It performs neither time interpolation nor tracking. At high speed,
+pilot contamination by ICI and stale estimates cause additional errors. Antenna
+columns come from different times, assuming a slowly changing preamble channel.
+
+Physical path delays are fixed within frames and use finite fractional-delay
+filters, an approximation to ideal delays. Per-filter energy normalization
+preserves mean path energy, but finite sinc filters affect the frequency
+response and effective sampled delay spread. Their extra common four-sample
+delay is included in both channel CSI and CP validation.
+
+TDL-A/B/C use independent diffuse links. TDL-D/E combine the tabulated diffuse
+and specular zero-delay entries, giving the standard first-tap Rician K-factor.
+The LOS component uses a simplified rank-one random phase array response;
+no geometry, antenna correlation, path loss, shadowing or full 3GPP spatial
+correlation procedure is modeled. This is a TDL-profile-based educational
+MIMO link simulator, not a full 5G NR standards-compliance implementation.
+
+Finite oscillator sets approximate a Jakes spectrum; increase --sinusoids for
+convergence studies. No channel coding, synchronization errors, RF nonlinearities,
+adaptive modulation, beamforming, or ICI cancellation are included.
+
+SOURCE
+3GPP TR 38.901 V18.0.0, Tables 7.7.2-1 through 7.7.2-5 and clause 7.7.3:
+https://www.etsi.org/deliver/etsi_tr/138900_138999/138901/18.00.00_60/tr_138901v180000p.pdf
+The existing REPORT/MIMO_OFDM_Channel_and_Signal_Model.html supplies the
+project's end-to-end signal model, normalization and receiver assumptions.
